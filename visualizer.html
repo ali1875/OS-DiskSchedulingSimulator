@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Disk Scheduling Simulator - Visualizer</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Arial, sans-serif; margin: 0; background: #0f172a; color: #e2e8f0; }
+  header { padding: 16px 24px; background: #1e293b; border-bottom: 1px solid #334155; }
+  header h1 { margin: 0; font-size: 20px; }
+  header p { margin: 4px 0 0; color: #94a3b8; font-size: 13px; }
+  .layout { display: grid; grid-template-columns: 320px 1fr; gap: 16px; padding: 16px; }
+  .panel { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 16px; }
+  .panel h2 { margin: 0 0 12px; font-size: 15px; color: #cbd5e1; }
+  label { display: block; font-size: 13px; color: #94a3b8; margin: 8px 0 4px; }
+  input, select { width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; color: #e2e8f0; border-radius: 4px; font-size: 14px; }
+  button { padding: 8px 14px; background: #2563eb; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; margin: 4px 4px 4px 0; }
+  button:hover { background: #1d4ed8; }
+  button.secondary { background: #334155; }
+  button.secondary:hover { background: #475569; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  .results { margin-top: 12px; }
+  .results table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .results th, .results td { padding: 6px; border-bottom: 1px solid #334155; text-align: left; }
+  .results th { color: #94a3b8; }
+  .rec { margin-top: 10px; padding: 10px; background: #0f172a; border-radius: 4px; border-left: 3px solid #22c55e; }
+  .viz { display: flex; flex-direction: column; gap: 12px; }
+  .viz canvas { width: 100%; height: 120px; background: #0f172a; border-radius: 6px; border: 1px solid #334155; }
+  .track-row { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 8px; }
+  .track-title { font-size: 14px; margin: 0 0 4px; display: flex; justify-content: space-between; }
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .speed { width: 80px; }
+  .legend { font-size: 12px; color: #94a3b8; }
+  .steps { max-height: 160px; overflow: auto; font-family: monospace; font-size: 12px; background: #0f172a; padding: 8px; border-radius: 4px; margin-top: 8px; }
+  .steps div { padding: 2px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Disk Scheduling Simulator - Visualizer</h1>
+  <p>FCFS, SSTF, SCAN, C-SCAN on the same request queue. Animated disk head movement.</p>
+</header>
+<div class="layout">
+  <div class="panel">
+    <h2>Input</h2>
+    <label>Disk size (tracks)</label>
+    <input id="diskSize" type="number" value="200" min="2">
+    <label>Initial head position</label>
+    <input id="head" type="number" value="53">
+    <label>Request queue (comma or space separated)</label>
+    <input id="requests" type="text" value="98, 183, 37, 122, 14, 124, 65, 67">
+    <label>Initial direction (SCAN / C-SCAN)</label>
+    <select id="direction">
+      <option value="1">Right (toward higher tracks)</option>
+      <option value="-1">Left (toward lower tracks)</option>
+    </select>
+    <div class="row" style="margin-top:12px;">
+      <button id="runBtn">Run</button>
+      <button id="playBtn" class="secondary">Play/Pause</button>
+      <button id="resetBtn" class="secondary">Reset</button>
+    </div>
+    <label>Animation speed (ms/step): <span id="speedVal">400</span></label>
+    <input id="speed" class="speed" type="range" min="50" max="1500" value="400" style="width:100%">
+
+    <div class="results">
+      <h2>Results</h2>
+      <table>
+        <thead><tr><th>Algorithm</th><th>Total</th><th>Avg seek</th></tr></thead>
+        <tbody id="resultsBody"></tbody>
+      </table>
+      <div class="rec" id="rec"></div>
+    </div>
+  </div>
+
+  <div class="viz" id="viz"></div>
+</div>
+
+<script>
+const ALGOS = ["FCFS","SSTF","SCAN","C-SCAN"];
+const COLORS = ["#38bdf8","#4ade80","#fb923c","#e879f9"];
+
+function parseReqs(str, max) {
+  return str.split(/[\s,]+/).filter(x=>x.length>0).map(x=>parseInt(x,10))
+            .filter(x=>!isNaN(x) && x>=0 && x<=max);
+}
+
+function runFCFS(reqs, head) {
+  const order=[head,...reqs]; return {order, total: sumMove(order)};
+}
+function runSSTF(reqs, head) {
+  const visited=new Array(reqs.length).fill(false);
+  const order=[head]; let cur=head;
+  for (let s=0;s<reqs.length;s++){
+    let near=-1,mind=Infinity;
+    for (let i=0;i<reqs.length;i++) if(!visited[i]){
+      const d=Math.abs(reqs[i]-cur);
+      if(d<mind){mind=d;near=i;}
+    }
+    visited[near]=true; cur=reqs[near]; order.push(cur);
+  }
+  return {order, total: sumMove(order)};
+}
+function runSCAN(reqs, head, dmax, dir) {
+  const sorted=[...reqs].sort((a,b)=>a-b);
+  const left=[], right=[]; const order=[];
+  for (const v of sorted){
+    if (v<head) left.push(v);
+    else if (v>head) right.push(v);
+    else order.push(head);
+  }
+  if (order.length===0) order.push(head);
+  else { order.length=1; order[0]=head; }
+  if (dir===1){
+    for (const v of right) order.push(v);
+    if (order[order.length-1]!==dmax) order.push(dmax);
+    for (let i=left.length-1;i>=0;i--) order.push(left[i]);
+  } else {
+    for (let i=left.length-1;i>=0;i--) order.push(left[i]);
+    if (order[order.length-1]!==0) order.push(0);
+    for (const v of right) order.push(v);
+  }
+  return {order, total: sumMove(order)};
+}
+function runCSCAN(reqs, head, dmax, dir) {
+  const sorted=[...reqs].sort((a,b)=>a-b);
+  const left=[], right=[];
+  for (const v of sorted){
+    if (v<head) left.push(v);
+    else if (v>head) right.push(v);
+  }
+  const order=[head];
+  if (dir===1){
+    for (const v of right) order.push(v);
+    if (order[order.length-1]!==dmax) order.push(dmax);
+    if (left.length>0){ order.push(0); for (const v of left) order.push(v); }
+  } else {
+    for (let i=left.length-1;i>=0;i--) order.push(left[i]);
+    if (order[order.length-1]!==0) order.push(0);
+    if (right.length>0){ order.push(dmax); for (let i=right.length-1;i>=0;i--) order.push(right[i]); }
+  }
+  return {order, total: sumMove(order)};
+}
+function sumMove(order){
+  let t=0; for(let i=1;i<order.length;i++) t+=Math.abs(order[i]-order[i-1]); return t;
+}
+
+let state = null; // {diskSize,diskMax,head,reqs,dir, results:[{order,total}], maxSteps}
+let anim = {step:0, playing:false, lastTs:0, speed:400};
+
+function toX(track, diskMax, left, width){
+  if (diskMax<=0) return left;
+  return left + (track/diskMax)*(width-2*left);
+}
+
+function buildViz(){
+  const viz=document.getElementById('viz');
+  viz.innerHTML='';
+  for (let a=0;a<4;a++){
+    const row=document.createElement('div');
+    row.className='track-row';
+    row.innerHTML=`<div class="track-title"><span style="color:${COLORS[a]}">${ALGOS[a]}</span><span id="cur${a}"></span></div>
+      <canvas id="c${a}" height="120"></canvas>
+      <div class="legend" id="legend${a}"></div>`;
+    viz.appendChild(row);
+  }
+}
+
+function drawTrack(a){
+  const canvas=document.getElementById('c'+a);
+  const ctx=canvas.getContext('2d');
+  const dpr=window.devicePixelRatio||1;
+  const w=canvas.clientWidth, h=canvas.clientHeight;
+  if (canvas.width!==w*dpr){canvas.width=w*dpr;canvas.height=h*dpr;}
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,w,h);
+  const left=50, right=w-20, ty=h/2;
+  const diskMax=state.diskMax;
+  // track line
+  ctx.strokeStyle='#475569'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.moveTo(left,ty); ctx.lineTo(right,ty); ctx.stroke();
+  // ticks for requests
+  ctx.strokeStyle='#64748b'; ctx.lineWidth=1;
+  for (const r of state.reqs){
+    const x=toX(r,diskMax,left,right);
+    ctx.beginPath(); ctx.moveTo(x,ty-8); ctx.lineTo(x,ty+8); ctx.stroke();
+  }
+  // endpoints labels
+  ctx.fillStyle='#94a3b8'; ctx.font='11px sans-serif';
+  ctx.fillText('0', left-12, ty+22);
+  ctx.fillText(String(diskMax), right-20, ty+22);
+
+  const res=state.results[a];
+  const s=Math.min(anim.step, res.order.length-1);
+  // traversed path (above track)
+  ctx.strokeStyle=COLORS[a]; ctx.lineWidth=3;
+  ctx.beginPath();
+  for (let k=0;k<s;k++){
+    const x1=toX(res.order[k],diskMax,left,right);
+    const x2=toX(res.order[k+1],diskMax,left,right);
+    if (k===0) ctx.moveTo(x1,ty-18); else ctx.moveTo(x1,ty-18);
+    ctx.lineTo(x2,ty-18);
+  }
+  ctx.stroke();
+  // head
+  const hx=toX(res.order[s],diskMax,left,right);
+  ctx.fillStyle=COLORS[a];
+  ctx.beginPath(); ctx.arc(hx,ty,9,0,Math.PI*2); ctx.fill();
+  ctx.strokeStyle='#0f172a'; ctx.lineWidth=2; ctx.stroke();
+  // target text
+  const cur=document.getElementById('cur'+a);
+  if (s+1<res.order.length) cur.textContent='head → '+res.order[s+1];
+  else cur.textContent='done';
+  // legend
+  document.getElementById('legend'+a).textContent='Total: '+res.total+' tracks  |  steps: '+res.order.length;
+}
+
+function renderResults(){
+  const body=document.getElementById('resultsBody');
+  body.innerHTML='';
+  for (let a=0;a<4;a++){
+    const r=state.results[a];
+    const avg = state.reqs.length>0 ? (r.total/state.reqs.length).toFixed(2) : '0.00';
+    const tr=document.createElement('tr');
+    tr.innerHTML=`<td style="color:${COLORS[a]}">${ALGOS[a]}</td><td>${r.total}</td><td>${avg}</td>`;
+    body.appendChild(tr);
+  }
+  // recommendation
+  let best=state.results[0].total, bi=0;
+  for (let a=1;a<4;a++) if (state.results[a].total<best){best=state.results[a].total;bi=a;}
+  document.getElementById('rec').innerHTML=
+    `<strong>Recommended for this input: ${ALGOS[bi]}</strong><br>Lowest total head movement: ${best} tracks.<br><span style="color:#94a3b8;font-size:12px;">C-SCAN includes the circular return movement.</span>`;
+}
+
+function run(){
+  const diskSize=parseInt(document.getElementById('diskSize').value,10);
+  if (isNaN(diskSize) || diskSize<=1){ alert('Invalid disk size'); return; }
+  const diskMax=diskSize-1;
+  const head=parseInt(document.getElementById('head').value,10);
+  if (isNaN(head) || head<0 || head>diskMax){ alert('Invalid head position'); return; }
+  const reqs=parseReqs(document.getElementById('requests').value, diskMax);
+  const dir=parseInt(document.getElementById('direction').value,10);
+  const results=[
+    runFCFS(reqs,head),
+    runSSTF(reqs,head),
+    runSCAN(reqs,head,diskMax,dir),
+    runCSCAN(reqs,head,diskMax,dir)
+  ];
+  let maxSteps=0;
+  for (const r of results) if (r.order.length-1>maxSteps) maxSteps=r.order.length-1;
+  state={diskSize,diskMax,head,reqs,dir,results,maxSteps};
+  anim.step=0; anim.playing=true; anim.lastTs=performance.now();
+  buildViz(); renderResults();
+}
+
+function loop(ts){
+  if (state){
+    if (anim.playing && anim.step < state.maxSteps){
+      if (!anim.lastTs) anim.lastTs=ts;
+      const dt=ts-anim.lastTs;
+      if (dt>=anim.speed){
+        anim.lastTs=ts; anim.step++;
+      }
+    }
+    for (let a=0;a<4;a++) drawTrack(a);
+  }
+  requestAnimationFrame(loop);
+}
+
+document.getElementById('runBtn').addEventListener('click', run);
+document.getElementById('playBtn').addEventListener('click', ()=>{ anim.playing=!anim.playing; anim.lastTs=performance.now(); });
+document.getElementById('resetBtn').addEventListener('click', ()=>{ anim.step=0; anim.playing=true; anim.lastTs=performance.now(); });
+document.getElementById('speed').addEventListener('input', (e)=>{ anim.speed=parseInt(e.target.value,10); document.getElementById('speedVal').textContent=e.target.value; });
+
+buildViz();
+run();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
